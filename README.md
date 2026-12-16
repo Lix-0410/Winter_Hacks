@@ -2,6 +2,8 @@
 
 **Seat 400 guests at a winter wedding: grandparents away from the draught, space for wheelchairs, the two uncles at separate tables, and a late family RSVP added without reshuffling everyone.**
 
+![Tests](https://github.com/Lix-0410/Winter_Hacks/actions/workflows/tests.yml/badge.svg)
+
 Built for **AWS Winter Hacks** (problem statement: *Shaadi Seating Solver*) on the **open-source track**. It runs fully on your machine with no AWS account.
 
 <!-- Replace with a real screenshot or GIF of the floor plan -->
@@ -23,7 +25,7 @@ Seating a big Indian wedding in winter is a constraint puzzle:
 
 | Feature | How |
 |---|---|
-| Seats 400+ guests across 44 tables | **OR-Tools CP-SAT** constraint solver, with a greedy + local-search heuristic as a baseline |
+| Seats 400+ guests across 44 tables | **OR-Tools CP-SAT** with families as the decision unit; stops once the plan is proven within 1% of the optimum. A greedy + local-search heuristic is kept as a baseline and warm start |
 | Hard constraints always hold | Capacity (with wheelchair clearance), accessible spots, draught-free seating, must-separate, must-together |
 | Soft preferences are balanced | Warmth preference × guest priority, family cohesion, prefer-together groups |
 | **Late RSVPs with minimal disruption** | Re-solve starts from the previous plan and penalises every moved guest; the UI highlights only changed tables |
@@ -52,6 +54,14 @@ flowchart LR
 | **Cedar** | Every API call is authorised against `policies/seating.cedar`. FamilyHeads see only their own family's table, so private constraints like feud reasons stay with the planner. Coordinators can override locked seats only when `context.emergency == true`. |
 
 **Path to AWS cloud.** The pipeline is built so each stage maps to a managed service: FastAPI routes → **Lambda + API Gateway**, the pipeline stages → **Step Functions**, SQLite → **DynamoDB**, the static UI → **Amplify Hosting**, and Cedar policies → **Amazon Verified Permissions**.
+
+## How the solver works
+
+1. **Pre-check:** reject impossible events up front (seats after wheelchair clearance, accessible spots, draught-free seats).
+2. **Build units:** each family (plus anyone it must sit with) becomes one unit if it fits at a table. Families that can't fit fall back to smaller must-together groups, with a penalty per extra table used.
+3. **Warm start:** the greedy heuristic produces a valid plan in milliseconds, which is passed to CP-SAT as a hint.
+4. **Optimise:** CP-SAT maximises warmth × priority (plus stability on re-solves) under the hard constraints and stops once the plan is proven within 1% of the optimum (`relative_gap_limit`).
+5. **Report:** each plan stores `solver_status`, `objective`, `best_bound` and `gap_pct`, and is re-validated independently.
 
 ## Constraint model
 
@@ -121,12 +131,12 @@ Measured on the default generated wedding (400 guests, 44 tables, seed 42). Rege
 
 | Scenario | Result |
 |---|---|
-| Initial solve, 400 guests | Hard violations: 0, Intact family groups: 93/93 |
-| Late RSVP #1 (406 guests, +6, 2 wheelchair) | 4 existing guests moved (2563 ms) |
-| Late RSVP #2 (412 guests, +6, 0 wheelchair) | 2 existing guests moved (2734 ms) |
-| Late RSVP #3 (418 guests, +6, 0 wheelchair) | 2 existing guests moved (3031 ms) |
-| Late RSVP #4 (426 guests > 425 effective seats) | Rejected with capacity error (shortfall: 1 seat, need ≥ 1 more table) |
-| CP-SAT vs heuristic (warm-seat satisfaction, solve time) | CP-SAT: 130/318 warm (score 7346.1, 6188 ms) vs Heuristic: 130/318 warm (score 7346.1, 109 ms) |
+| Initial solve, 400 guests | 0 hard violations, 93/93 families intact |
+| CP-SAT vs greedy heuristic | **CP-SAT: 149/318** warmth-seekers at warm tables, score 7990.4, **gap 1.71%** (15.1 s) · Heuristic: 130/318, score 7346.1, no optimality proof (171 ms) |
+| Late RSVP #1 (406 guests, +6, 2 wheelchair) | 10 existing guests moved (1.4 s) |
+| Late RSVP #2 (412 guests, +6) | 0 existing guests moved (0 ms) |
+| Late RSVP #3 (418 guests, +6) | 19 existing guests moved (1.7 s) |
+| Late RSVP #4 (426 guests > 425 effective seats) | Rejected: "Shortfall: 1 seat(s) — you need at least 1 more table(s)" |
 
 ## Project structure
 

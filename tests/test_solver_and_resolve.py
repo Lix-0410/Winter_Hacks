@@ -24,6 +24,10 @@ class TestSolverAndResolve(unittest.TestCase):
         self.assertTrue(heur_plan.valid)
         self.assertEqual(len(cpsat_plan.assignments), 400)
         self.assertGreaterEqual(cpsat_plan.score, heur_plan.score)
+        self.assertIn(cpsat_plan.solver_status, ("OPTIMAL", "FEASIBLE"))
+        self.assertIsNotNone(cpsat_plan.objective)
+        self.assertIsNotNone(cpsat_plan.best_bound)
+        self.assertIsNotNone(cpsat_plan.gap_pct)
 
         is_valid, violations, _, _ = validate_plan(event, cpsat_plan.assignments)
         self.assertTrue(is_valid)

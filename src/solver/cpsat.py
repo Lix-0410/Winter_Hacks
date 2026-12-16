@@ -20,6 +20,69 @@ from src.models import SeatingPlan, WeddingEvent
 _SCALE = 100
 
 
+def build_family_units(state: PlacementState, event: WeddingEvent) -> tuple[list[list[str]], set[str]]:
+    """Group guests into decision units for CP-SAT.
+
+    Each family (merged with anyone it has a must_together link to) becomes ONE unit when it
+    fits at some table. This removes the family-cohesion indicator variables entirely, which
+    gives CP-SAT a much tighter model. Families that cannot fit at one table (too big, too many
+    wheelchairs, or an internal must_separate) fall back to their must_together sub-units.
+
+    Returns (units, split_family_ids).
+    """
+    guest_map = state.guest_map
+    parent = {gid: gid for gid in guest_map}
+
+    def find(a: str) -> str:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    first_of_family: dict[str, str] = {}
+    for g in event.guests:
+        if g.family_id in first_of_family:
+            union(first_of_family[g.family_id], g.id)
+        else:
+            first_of_family[g.family_id] = g.id
+    for gid, partners in state.together_adj.items():
+        for p in partners:
+            union(gid, p)
+
+    groups: dict[str, list[str]] = defaultdict(list)
+    for g in event.guests:
+        groups[find(g.id)].append(g.id)
+
+    def fits_somewhere(unit: list[str]) -> bool:
+        u_set = set(unit)
+        if any(state.separate_adj.get(g, set()) & u_set for g in unit):
+            return False
+        wc = sum(1 for g in unit if guest_map[g].uses_wheelchair)
+        needs_df = any(guest_map[g].needs_draught_free for g in unit)
+        return any(
+            not (needs_df and t.near_draught)
+            and wc <= t.wheelchair_spots
+            and len(unit) + wc * t.wheelchair_seat_penalty <= t.capacity
+            for t in event.tables
+        )
+
+    units: list[list[str]] = []
+    split_families: set[str] = set()
+    for members in groups.values():
+        if fits_somewhere(members):
+            units.append(members)
+        else:
+            sub_units = state.build_atomic_units(members)
+            units.extend(sub_units)
+            split_families.update(guest_map[g].family_id for g in members)
+    return units, split_families
+
+
 def solve_seating_cpsat(
     event: WeddingEvent,
     config: SolverConfig | None = None,
@@ -34,7 +97,7 @@ def solve_seating_cpsat(
     t0 = time.monotonic()
 
     state = PlacementState(event)
-    units = state.build_atomic_units()
+    units, split_families = build_family_units(state, event)
     guest_map = state.guest_map
     tables = event.tables
     table_idx_by_id = {t.id: idx for idx, t in enumerate(tables)}
@@ -171,14 +234,21 @@ def solve_seating_cpsat(
         if scaled != 0:
             objective_terms.append(scaled * var)
 
+    # Families are normally a single unit (always together). Only families that could not
+    # fit at one table are split into must_together sub-units; for those we penalise every
+    # extra table used: penalty * (tables_used - 1).
     fam_units: dict[str, list[int]] = defaultdict(list)
     for u_idx, unit in enumerate(units):
-        fam_units[guest_map[unit[0]].family_id].append(u_idx)
+        fam = guest_map[unit[0]].family_id
+        if fam in split_families:
+            fam_units[fam].append(u_idx)
 
     split_penalty = round(w.family_cohesion_weight * _SCALE)
+    objective_offset = 0
     for fam_id, u_indices in fam_units.items():
         if len(u_indices) < 2:
             continue
+        objective_offset += split_penalty  # the first table used is free
         for t_idx in range(len(tables)):
             u_here = [u_idx for u_idx in u_indices if (u_idx, t_idx) in x]
             if not u_here:
@@ -186,22 +256,20 @@ def solve_seating_cpsat(
             fam_used = model.NewBoolVar(f"fam_{fam_id}_{t_idx}")
             for u_idx in u_here:
                 model.Add(fam_used >= x[(u_idx, t_idx)])
-            model.Add(fam_used <= sum(x[(u_idx, t_idx)] for u_idx in u_here))
-            if hint_assignments:
-                tid = tables[t_idx].id
-                hinted_here = any(hint_assignments.get(units[u][0]) == tid for u in u_here)
-                model.AddHint(fam_used, 1 if hinted_here else 0)
             objective_terms.append(-split_penalty * fam_used)
 
-    model.Maximize(sum(objective_terms))
+    model.Maximize(sum(objective_terms) + objective_offset)
 
     remaining_budget = max(0.5, (time_limit_sec or cfg.initial_time_limit_sec) - (time.monotonic() - t0))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = remaining_budget
-    solver.parameters.num_search_workers = 8
+    solver.parameters.num_workers = cfg.num_workers
     solver.parameters.random_seed = cfg.random_seed
+    # Stop early once the plan is provably within relative_gap_limit of the optimum.
+    solver.parameters.relative_gap_limit = cfg.relative_gap_limit
 
     status = solver.Solve(model)
+    objective = best_bound = gap_pct = None
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         assignments: dict[str, str] = {}
         for (u_idx, t_idx), var in x.items():
@@ -210,6 +278,9 @@ def solve_seating_cpsat(
                 for gid in units[u_idx]:
                     assignments[gid] = tid
         status_name = solver.StatusName(status)
+        objective = solver.ObjectiveValue() / _SCALE
+        best_bound = solver.BestObjectiveBound() / _SCALE
+        gap_pct = round(100.0 * (best_bound - objective) / max(1.0, abs(best_bound)), 2)
     elif hint_plan.valid:
         assignments = hint_plan.assignments
         status_name = "HINT_FALLBACK"
@@ -229,7 +300,8 @@ def solve_seating_cpsat(
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
     notes = [
-        f"[CP-SAT {status_name}] Seated {len(assignments)}/{len(event.guests)} guests across {len(tables)} tables in {elapsed_ms} ms.",
+        f"[CP-SAT {status_name}] Seated {len(assignments)}/{len(event.guests)} guests across {len(tables)} tables in {elapsed_ms} ms"
+        + (f" (within {gap_pct}% of the proven optimum)." if gap_pct is not None else "."),
         f"Hard violations: {sum(1 for v in violations if v.severity == 'hard')}.",
     ]
 
@@ -242,6 +314,10 @@ def solve_seating_cpsat(
         violations=violations,
         solve_time_ms=elapsed_ms,
         notes=notes,
+        solver_status=status_name,
+        objective=objective,
+        best_bound=best_bound,
+        gap_pct=gap_pct,
     )
 
 

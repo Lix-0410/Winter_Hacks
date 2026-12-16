@@ -81,8 +81,9 @@ def main() -> None:
 
     print(
         f"| CP-SAT vs heuristic (warm-seat satisfaction, solve time) | "
-        f"CP-SAT: {cpsat_warm}/{total_warm} warm ({cpsat_plan.score}, {cpsat_plan.solve_time_ms:.0f} ms) vs "
-        f"Heuristic: {heur_warm}/{total_warm} warm ({heur_plan.score}, {heur_plan.solve_time_ms:.0f} ms) |"
+        f"CP-SAT: {cpsat_warm}/{total_warm} warm (score {cpsat_plan.score}, {cpsat_plan.solve_time_ms:.0f} ms, "
+        f"gap {cpsat_plan.gap_pct}%) vs "
+        f"Heuristic: {heur_warm}/{total_warm} warm (score {heur_plan.score}, {heur_plan.solve_time_ms:.0f} ms, no optimality proof) |"
     )
 
 

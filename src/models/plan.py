@@ -75,3 +75,7 @@ class SeatingPlan(BaseModel):
     solve_time_ms: float = 0.0
     notes: list[str] = Field(default_factory=list)
     diff: PlanDiff | None = None
+    solver_status: str = ""
+    objective: float | None = None
+    best_bound: float | None = None
+    gap_pct: float | None = None

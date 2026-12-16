@@ -24,7 +24,9 @@ class Weights(BaseModel):
 class SolverConfig(BaseModel):
     """Runtime and scale defaults for the seating solver."""
 
-    initial_time_limit_sec: float = 6.0
+    initial_time_limit_sec: float = 15.0
+    relative_gap_limit: float = 0.01  # stop early once within 1% of the proven optimum
+    num_workers: int = 8
     resolve_time_limit_sec: float = 2.5
     max_iterations: int = 4000
     random_seed: int = 42
