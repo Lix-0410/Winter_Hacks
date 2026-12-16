@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shaadi Seating — Winter Wedding Floor Plan</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Shaadi Seating</h1>
+      <span id="eventBadge" class="badge">Loading 400-guest plan...</span>
+    </div>
+    <div class="controls">
+      <label class="role-select">
+        Cedar Role
+        <select id="roleSelect">
+          <option value="WeddingPlanner">WeddingPlanner</option>
+          <option value="Coordinator">Coordinator</option>
+          <option value="FamilyHead">FamilyHead</option>
+        </select>
+      </label>
+      <button id="btnGenerate" class="btn btn-secondary">Reset 400 Guests</button>
+      <button id="btnSolve" class="btn btn-primary">Re-solve Plan</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="floorplan-panel">
+      <div class="hall-header">
+        <span>🔥 Mandap &amp; Hearth Heaters (Warmest / Draught-Free)</span>
+        <div class="legend">
+          <span class="leg"><i class="dot hearth"></i>Hearth (9-10)</span>
+          <span class="leg"><i class="dot warm"></i>Warm Interior (7-8)</span>
+          <span class="leg"><i class="dot center"></i>Center Hall (5-6)</span>
+          <span class="leg"><i class="dot draught"></i>Draught Edge (2-4)</span>
+          <span class="leg"><i class="dot changed"></i>RSVP Changed</span>
+        </div>
+      </div>
+
+      <div id="floorPlan" class="floor-plan" aria-label="Banquet Hall Floor Plan"></div>
+
+      <div class="hall-footer">
+        <span>❄️ Winter Windows &amp; Main Entrance Doors (Draught Zone — Avoid for Grandparents)</span>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Guests Seated</div>
+          <div id="kpiGuests" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Hard Violations</div>
+          <div id="kpiViolations" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Solve Time</div>
+          <div id="kpiTime" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Displaced (RSVP)</div>
+          <div id="kpiDisplaced" class="kpi-val">0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Last-Minute Family RSVP</h2>
+        <form id="rsvpForm" class="rsvp-form">
+          <div class="row">
+            <label>Family Name <input type="text" id="rsvpFamily" value="Chopra" required /></label>
+            <label>Party Size <input type="number" id="rsvpSize" value="5" min="1" max="10" required /></label>
+          </div>
+          <div class="row">
+            <label>Wheelchairs <input type="number" id="rsvpWc" value="1" min="0" max="3" required /></label>
+            <label class="chk"><input type="checkbox" id="rsvpElder" checked /> Draught-Free Elder</label>
+          </div>
+          <label class="chk"><input type="checkbox" id="rsvpUncle" checked /> Keep Separate from Uncle Harish</label>
+          <button type="submit" class="btn btn-accent">Add Late RSVP &amp; Rebalance</button>
+        </form>
+        <div id="statusBanner" class="status-banner hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>Selected Table</h2>
+        <div id="tableInspector" class="inspector">Click any table on the floor plan to inspect guests, wheelchair clearance, and warmth.</div>
+      </div>
+
+      <div class="card">
+        <h2>Plan Highlights &amp; Diff</h2>
+        <ul id="highlightsList" class="highlights"></ul>
+        <div id="feudList" class="feuds"></div>
+        <div id="diffList" class="diff-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
