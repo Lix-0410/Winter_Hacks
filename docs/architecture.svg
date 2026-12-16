@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="280" viewBox="0 0 960 280">
+  <rect width="960" height="280" fill="#0f172a" rx="12"/>
+  <text x="28" y="36" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="18" font-weight="700">Shaadi Seating Solver — Architecture</text>
+
+  <g font-family="system-ui, sans-serif" font-size="13" text-anchor="middle">
+    <rect x="28" y="75" width="145" height="80" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+    <text x="100" y="110" fill="#f8fafc" font-weight="700">Floor-Plan UI</text>
+    <text x="100" y="132" fill="#94a3b8" font-size="11">static/ HTML + JS</text>
+
+    <rect x="215" y="75" width="130" height="80" rx="10" fill="#1e293b" stroke="#60a5fa" stroke-width="2"/>
+    <text x="280" y="110" fill="#f8fafc" font-weight="700">FastAPI</text>
+    <text x="280" y="132" fill="#94a3b8" font-size="11">src/api/app.py</text>
+
+    <rect x="215" y="185" width="130" height="65" rx="10" fill="#1e293b" stroke="#f43f5e" stroke-width="2"/>
+    <text x="280" y="213" fill="#f8fafc" font-weight="700">Cedar Auth</text>
+    <text x="280" y="233" fill="#94a3b8" font-size="11">cedarpy + seating.cedar</text>
+
+    <rect x="390" y="75" width="160" height="80" rx="10" fill="#1e293b" stroke="#f59e0b" stroke-width="2"/>
+    <text x="470" y="108" fill="#f8fafc" font-weight="700">Pre-check + Solve</text>
+    <text x="470" y="128" fill="#94a3b8" font-size="11">OR-Tools CP-SAT</text>
+    <text x="470" y="144" fill="#94a3b8" font-size="11">+ Heuristic baseline</text>
+
+    <rect x="595" y="75" width="160" height="80" rx="10" fill="#1e293b" stroke="#10b981" stroke-width="2"/>
+    <text x="675" y="108" fill="#f8fafc" font-weight="700">Late-RSVP Re-solve</text>
+    <text x="675" y="128" fill="#94a3b8" font-size="11">Stability objective</text>
+    <text x="675" y="144" fill="#94a3b8" font-size="11">+ Explain &amp; Diff</text>
+
+    <rect x="800" y="75" width="132" height="80" rx="10" fill="#1e293b" stroke="#a78bfa" stroke-width="2"/>
+    <text x="866" y="110" fill="#f8fafc" font-weight="700">SQLite + JSON</text>
+    <text x="866" y="132" fill="#94a3b8" font-size="11">src/store/ + data/</text>
+  </g>
+
+  <g stroke="#64748b" stroke-width="2" fill="none">
+    <line x1="173" y1="115" x2="215" y2="115"/>
+    <line x1="280" y1="155" x2="280" y2="185"/>
+    <line x1="345" y1="115" x2="390" y2="115"/>
+    <line x1="550" y1="115" x2="595" y2="115"/>
+    <line x1="755" y1="115" x2="800" y2="115"/>
+  </g>
+</svg>

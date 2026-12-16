@@ -1,112 +1,164 @@
-# Winter Wedding Seating Planner
+# 🪑 Shaadi Seating Solver
 
-An automated, constraint-aware seating planner built for a **400-guest winter wedding** using **AWS Amplify**, **AWS Step Functions**, and **AWS Lambda**.
+**Seat 400 guests at a winter wedding: grandparents away from the draught, space for wheelchairs, the two uncles at separate tables, and a late family RSVP added without reshuffling everyone.**
 
-## The Problem
+Built for **AWS Winter Hacks** (problem statement: *Shaadi Seating Solver*) on the **open-source track**. It runs fully on your machine with no AWS account.
 
-Planning seating for 400 guests in a winter venue goes far beyond filling chairs:
+<!-- Replace with a real screenshot or GIF of the floor plan -->
+![Architecture diagram](docs/architecture.svg)
 
-- **Hard physical & accessibility constraints**
-  - **Draught-free zones:** Grandparents and heat-sensitive guests must be placed at warm, sheltered tables away from doors and windows.
-  - **Wheelchair accessibility:** Accessible tables require wider aisle clearance and adjusted seat counts so wheelchairs fit comfortably.
-  - **Social separation:** Certain guests (like *those two uncles*) must never be assigned to the same table.
-  - **Family & party grouping:** Households and plus-ones should stay together whenever possible.
-- **The hard part**
-  1. **Resource contention:** Almost everyone requests the same warm, centrally located tables, making naive greedy placement fail or leave VIPs out in the cold.
-  2. **Last-minute RSVPs:** When an entire family RSVPs right before the wedding, inserting them cannot break existing accessibility, separation, or warmth rules—and shouldn't needlessly reshuffle all 400 guests.
+▶️ **Demo video:** _add link_ · 🌐 **Live demo:** _add link if hosted_
 
 ---
 
-## Architecture Overview
+## The problem
+
+Seating a big Indian wedding in winter is a constraint puzzle:
+
+- **Everyone wants the warm tables** near the mandap or heaters, but there are only so many of them.
+- **Hard rules can't be broken:** draught-sensitive elders can't sit near doors or windows, wheelchair users need accessible tables (which then have fewer chairs), and some relatives must never share a table.
+- **Families RSVP at the last minute,** and adding them shouldn't move 300 people who already have place cards.
+
+## What it does
+
+| Feature | How |
+|---|---|
+| Seats 400+ guests across 44 tables | **OR-Tools CP-SAT** constraint solver, with a greedy + local-search heuristic as a baseline |
+| Hard constraints always hold | Capacity (with wheelchair clearance), accessible spots, draught-free seating, must-separate, must-together |
+| Soft preferences are balanced | Warmth preference × guest priority, family cohesion, prefer-together groups |
+| **Late RSVPs with minimal disruption** | Re-solve starts from the previous plan and penalises every moved guest; the UI highlights only changed tables |
+| Clear errors when a plan is impossible | Capacity is checked up front ("426 guests with 15 wheelchair clearances exceed 425 effective seats — you need at least 1 more table") |
+| **Role-based access with Cedar** | Planner, Coordinator and FamilyHead roles enforced by AWS's open-source **Cedar** policy language |
+| Explainable plans | Per-table summaries, feud checks, grandparent placement, warm-table contention stats |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    U["Wedding Planner / Guests"] --> A["AWS Amplify (Web UI & Auth)"]
-    A --> API["API Gateway / AppSync"]
-    API --> SFN["AWS Step Functions (Seating Orchestrator)"]
-    SFN --> L1["Lambda: Validate Constraints & Venue Map"]
-    SFN --> L2["Lambda: Hard-Constraint Placement (Accessibility, Draught-Free, Separation)"]
-    SFN --> L3["Lambda: Thermal & Preference Optimizer"]
-    SFN --> L4["Lambda: Incremental Late-RSVP Rebalancer"]
-    L4 --> DB["Database (Guest List, Tables, Seating Plan)"]
+    UI["Floor-plan UI<br/>(static HTML/JS)"] -->|Bearer token| API["FastAPI"]
+    API --> AUTH["Cedar authorizer<br/>(cedarpy + seating.cedar)"]
+    API --> PIPE["Seating pipeline"]
+    PIPE --> V["Pre-check capacity"]
+    V --> S["Solve<br/>CP-SAT / heuristic"]
+    S --> R["Late-RSVP re-solve<br/>(minimal disruption)"]
+    R --> X["Validate + explain"]
+    X --> DB[("SQLite + JSON")]
 ```
 
-### AWS Services Used
+### Where AWS fits
 
-| Service | Role in the Solution |
-| --- | --- |
-| **AWS Amplify** | Hosts the planner dashboard and RSVP portal, manages authentication, and displays interactive table layouts, guest constraints, and conflict alerts. |
-| **AWS Step Functions** | Orchestrates the multi-step seating pipeline—from constraint validation and solver execution to conflict resolution, incremental RSVP updates, and failure handling. |
-| **AWS Lambda** | Runs stateless compute steps for constraint checking, initial seating optimization, minimum-disruption re-balancing for last-minute RSVPs, and rule verification. |
+| AWS open-source tool | Role in this project |
+|---|---|
+| **Cedar** | Every API call is authorised against `policies/seating.cedar`. FamilyHeads see only their own family's table, so private constraints like feud reasons stay with the planner. Coordinators can override locked seats only when `context.emergency == true`. |
 
----
+**Path to AWS cloud.** The pipeline is built so each stage maps to a managed service: FastAPI routes → **Lambda + API Gateway**, the pipeline stages → **Step Functions**, SQLite → **DynamoDB**, the static UI → **Amplify Hosting**, and Cedar policies → **Amazon Verified Permissions**.
 
-## Constraint Model
-
-The seating engine separates requirements into **hard constraints** (must never be violated) and **soft preferences** (scored and balanced under contention):
+## Constraint model
 
 | Constraint | Type | Rule |
-| --- | --- | --- |
-| **Table Capacity & Wheelchair Clearance** | Hard | Total seats plus wheelchair space allowances cannot exceed the table's accessible capacity. |
-| **Draught-Free Priority** | Hard | Guests flagged as draught-sensitive (e.g., grandparents) are restricted to `warm` / `interior` zone tables. |
-| **Must-Separate Pairs** | Hard | Conflicting guests (e.g., Uncle A and Uncle B) cannot share a `tableId`. |
-| **Party / Family Cohesion** | Hard / High | Families and late-RSVP households are placed at the same table or adjacent tables if the group exceeds single-table capacity. |
-| **Warm-Table Contention** | Soft (Weighted) | Remaining warm seats are allocated by priority score (age, mobility, health notes, relationship tier) rather than first-come, first-served. |
-| **Minimal Disruption on Re-plan** | Soft (Weighted) | When re-balancing for a late RSVP, moves are penalized so most locked/existing guests stay at their assigned tables. |
+|---|---|---|
+| Table capacity | Hard | Guests ≤ capacity − (wheelchair users × clearance) |
+| Wheelchair spots | Hard | Wheelchair users ≤ accessible spots at the table |
+| Draught-free | Hard | `needs_draught_free` guests never sit at `near_draught` tables |
+| Must-separate | Hard | Listed guests are all at different tables (e.g. the two uncles) |
+| Must-together | Hard | Couples and core household pairs share a table |
+| Warmth | Soft | Penalise (preference − table warmth) × guest priority |
+| Family cohesion | Soft | Penalise each extra table a family is split across |
+| Prefer-together | Soft | Penalise split preference groups |
+| Stability (re-solve) | Soft | Penalise every previously seated guest who moves |
 
----
+## Roles (Cedar)
 
-## Workflow Design (Step Functions + Lambda)
+| Demo token | User | Role | Can do |
+|---|---|---|---|
+| `planner-token` | Priya | WeddingPlanner | Everything: generate, solve, resolve, explain, override locks |
+| `coord-token` | Rohan | Coordinator | View, explain, add late RSVPs; override locks only in an emergency |
+| `family-001-token` | Dada Mohan | FamilyHead (FAM-001) | View **own family's** seating, submit an RSVP while RSVPs are open |
+| `family-007-token` | Uncle Harish | FamilyHead (FAM-007) | Same, for FAM-007 |
 
-### 1. Initial 400-Guest Plan Generation
-1. **Load & Validate State (Lambda):** Validates all 400 guest profiles, family groups, mobility requirements, separation pairs, and venue table metadata (zone warmth, doorway proximity, wheelchair slots).
-2. **Reserve & Lock Priority Zones (Lambda):** Assigns wheelchair-accessible tables and draught-free warm tables to grandparents and high-priority guests first.
-3. **Solve Remaining Assignments (Lambda / Map State):** Runs candidate seating assignments across remaining guests while respecting separation rules and balancing warm-table contention.
-4. **Verify & Persist (Lambda):** Audits the final 400-seat assignment for zero hard-constraint violations before saving the active seating chart.
+> These are demo tokens for the hackathon, not production authentication.
 
-### 2. Last-Minute Family RSVP Re-balancing
-When a new family RSVPs late:
-1. **Trigger Workflow (Amplify -> Step Functions):** Submits the late RSVP party size and constraints (e.g., wheelchair space, warm-zone need, separation rules).
-2. **Local Fit Check (Lambda):** Searches for an existing table or small cluster of warm/accessible tables that can absorb the family with zero or minimal swaps.
-3. **Bounded Re-optimization (Lambda):** If no direct fit exists, runs a localized swap search (e.g., moving flexible non-constrained parties from warm tables to standard tables) to free space without breaking separation or accessibility rules.
-4. **Publish Diff (Amplify):** Highlights only the changed tables and updated place cards for the wedding coordinator to review and approve.
+## Quick start
 
----
-
-## Example Data Models
-
-### Venue Table
-```json
-{
-  "tableId": "T-04",
-  "capacity": 10,
-  "zone": "warm-interior",
-  "nearDraught": false,
-  "wheelchairSlots": 2,
-  "wheelchairSeatPenalty": 1
-}
+```bash
+git clone https://github.com/Lix-0410/Winter_Hacks.git
+cd Winter_Hacks
+python -m venv .venv
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+python run.py
 ```
 
-### Guest / Party Constraint
-```json
-{
-  "guestId": "G-108",
-  "partyId": "P-042",
-  "name": "Grandma Rose",
-  "requiresDraughtFree": true,
-  "requiresWheelchairSpace": true,
-  "warmthPriority": 100,
-  "separateFrom": [],
-  "locked": true
-}
+Open <http://127.0.0.1:8000>, pick a demo user, and explore. The first run generates a 400-guest wedding and solves it.
+
+Run the tests:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -v
 ```
 
----
+## API
 
-## Getting Started (Project Structure Blueprint)
+| Method | Route | Purpose |
+|---|---|---|
+| POST | `/api/auth/login` | Exchange a demo token for a user |
+| GET | `/api/auth/demo-users` | List demo users |
+| GET | `/api/my-family` | FamilyHead: own family's seating only |
+| GET | `/api/events` | List events |
+| POST | `/api/events/generate` | Generate a synthetic wedding and solve it |
+| GET | `/api/events/{id}` | Event + latest plan + explanation |
+| POST | `/api/events/{id}/solve?solver=cpsat\|heuristic` | Re-solve from scratch |
+| POST | `/api/events/{id}/rsvp` | Add a late family with a minimal-disruption re-solve |
+| GET | `/api/events/{id}/explain` | Plan explanation |
+| POST | `/api/auth/check` | Try a Cedar decision (for the demo) |
 
-As you build out the project, organize components cleanly by service:
+Interactive docs: <http://127.0.0.1:8000/docs>
 
-- `frontend/` — AWS Amplify web app (venue map, constraint editor, RSVP intake, diff viewer)
-- `workflows/` — AWS Step Functions state machine definitions (`.asl.json`) for initial planning and late-RSVP re-balancing
-- `functions/` — AWS Lambda handlers for validation, constraint solving, and minimum-disruption re-balancing
+## Results
+
+Measured on the default generated wedding (400 guests, 44 tables, seed 42). Regenerate with `python scripts/benchmark.py`.
+
+| Scenario | Result |
+|---|---|
+| Initial solve, 400 guests | Hard violations: 0, Intact family groups: 93/93 |
+| Late RSVP #1 (406 guests, +6, 2 wheelchair) | 4 existing guests moved (2563 ms) |
+| Late RSVP #2 (412 guests, +6, 0 wheelchair) | 2 existing guests moved (2734 ms) |
+| Late RSVP #3 (418 guests, +6, 0 wheelchair) | 2 existing guests moved (3031 ms) |
+| Late RSVP #4 (426 guests > 425 effective seats) | Rejected with capacity error (shortfall: 1 seat, need ≥ 1 more table) |
+| CP-SAT vs heuristic (warm-seat satisfaction, solve time) | CP-SAT: 130/318 warm (score 7346.1, 6188 ms) vs Heuristic: 130/318 warm (score 7346.1, 109 ms) |
+
+## Project structure
+
+```
+├── run.py                  # one-command start (seeds a demo wedding)
+├── policies/seating.cedar  # Cedar authorization rules
+├── src/
+│   ├── api/                # FastAPI routes
+│   ├── auth/               # Cedar authorizer + demo users
+│   ├── solver/             # CP-SAT, heuristic, re-solve, validator, explain
+│   ├── synth/              # synthetic wedding generator
+│   ├── models/             # Pydantic models (Guest, Table, Constraint, Plan)
+│   └── store/              # SQLite/JSON persistence
+├── static/                 # floor-plan UI
+├── scripts/benchmark.py    # solver comparison
+├── tests/
+└── docs/                   # architecture diagram, screenshots
+```
+
+## Roadmap
+
+- [ ] CSV import for real guest lists
+- [ ] Constraint editor in the UI
+- [ ] Explanation of which constraints conflict when a plan is infeasible
+- [ ] Export place cards / seating chart (CSV, PDF)
+- [ ] Deploy on AWS (Lambda + Step Functions + DynamoDB + Amplify)
+
+## Team
+
+- Amy Rangari ([@Lix-0410](https://github.com/Lix-0410))
+- _add teammates_
+
+## License
+
+MIT
