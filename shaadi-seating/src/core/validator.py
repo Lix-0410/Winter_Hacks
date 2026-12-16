@@ -1,11 +1,97 @@
-"""Plan validator and objective scorer for winter wedding seating."""
+"""Plan validator, capacity pre-check, and canonical objective scorer."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 
 from src.config import Weights
-from src.models import TableSummary, Violation, WeddingEvent
+from src.models import Guest, Table, TableSummary, Violation, WeddingEvent
+
+
+class CapacityError(ValueError):
+    """Raised when venue tables lack seats, wheelchair spots, or draught-free capacity."""
+
+    def __init__(self, message: str, shortfall: int = 0, tables_needed: int = 0) -> None:
+        super().__init__(message)
+        self.shortfall = shortfall
+        self.tables_needed = tables_needed
+
+
+def guest_warmth_score(guest: Guest, table: Table, weights: Weights) -> float:
+    """Canonical per-guest thermal score shared by validator, heuristic solver, and CP-SAT."""
+    warmth_gap = max(0, guest.warmth_preference - table.warmth_score)
+    return (
+        table.warmth_score * guest.priority * 0.15
+        - warmth_gap * guest.priority * (weights.warmth_match_weight / 10.0)
+    )
+
+
+def check_event_capacity(event: WeddingEvent) -> None:
+    """Verify physical seat, wheelchair, and draught-free capacity before solving."""
+    total_guests = len(event.guests)
+    total_wc = sum(1 for g in event.guests if g.uses_wheelchair)
+    total_base_cap = sum(t.capacity for t in event.tables)
+
+    slot_penalties = sorted(
+        t.wheelchair_seat_penalty
+        for t in event.tables
+        for _ in range(t.wheelchair_spots)
+    )
+    if total_wc > len(slot_penalties):
+        shortfall_wc = total_wc - len(slot_penalties)
+        raise CapacityError(
+            f"Insufficient wheelchair capacity: {total_wc} wheelchair guests exceed "
+            f"{len(slot_penalties)} accessible spots across {len(event.tables)} tables. "
+            f"You need at least {shortfall_wc} more wheelchair spot(s).",
+            shortfall=shortfall_wc,
+            tables_needed=shortfall_wc,
+        )
+
+    min_clearance_loss = sum(slot_penalties[:total_wc])
+    max_seatable = total_base_cap - min_clearance_loss
+    if total_guests > max_seatable:
+        shortfall = total_guests - max_seatable
+        avg_cap = max(1, round(total_base_cap / max(1, len(event.tables))))
+        tables_needed = (shortfall + avg_cap - 1) // avg_cap
+        raise CapacityError(
+            f"Insufficient seating capacity: {total_guests} guests with {total_wc} wheelchair "
+            f"clearance(s) exceed venue capacity ({max_seatable} effective seats out of "
+            f"{total_base_cap} total). Shortfall: {shortfall} seat(s) — you need at least "
+            f"{tables_needed} more table(s).",
+            shortfall=shortfall,
+            tables_needed=tables_needed,
+        )
+
+    # Check draught-free zone capacity specifically
+    df_guests = [g for g in event.guests if g.needs_draught_free]
+    df_tables = [t for t in event.tables if not t.near_draught]
+    df_wc = sum(1 for g in df_guests if g.uses_wheelchair)
+    df_slot_penalties = sorted(
+        t.wheelchair_seat_penalty
+        for t in df_tables
+        for _ in range(t.wheelchair_spots)
+    )
+    if df_wc > len(df_slot_penalties):
+        shortfall_wc = df_wc - len(df_slot_penalties)
+        raise CapacityError(
+            f"Insufficient draught-free wheelchair capacity: {df_wc} draught-free wheelchair "
+            f"guests exceed {len(df_slot_penalties)} draught-free wheelchair spots.",
+            shortfall=shortfall_wc,
+            tables_needed=shortfall_wc,
+        )
+
+    df_max_seatable = sum(t.capacity for t in df_tables) - sum(df_slot_penalties[:df_wc])
+    if len(df_guests) > df_max_seatable:
+        shortfall = len(df_guests) - df_max_seatable
+        avg_cap = max(1, round(sum(t.capacity for t in df_tables) / max(1, len(df_tables))))
+        tables_needed = (shortfall + avg_cap - 1) // avg_cap
+        raise CapacityError(
+            f"Insufficient draught-free capacity: {len(df_guests)} draught-free guests exceed "
+            f"{df_max_seatable} effective draught-free seats. Shortfall: {shortfall} seat(s) — "
+            f"you need at least {tables_needed} more draught-free table(s).",
+            shortfall=shortfall,
+            tables_needed=tables_needed,
+        )
 
 
 def validate_plan(
@@ -88,10 +174,7 @@ def validate_plan(
                         guest_ids=[gid],
                     )
                 )
-            # Reward warmth satisfaction weighted by guest priority
-            warmth_gap = max(0, guest.warmth_preference - table.warmth_score)
-            warmth_score_sum -= warmth_gap * guest.priority * (w.warmth_match_weight / 10.0)
-            warmth_score_sum += table.warmth_score * guest.priority * 0.15
+            warmth_score_sum += guest_warmth_score(guest, table, w)
 
         summaries.append(
             TableSummary(
@@ -109,7 +192,6 @@ def validate_plan(
             )
         )
 
-    # Check explicit constraints
     for constraint in event.constraints:
         assigned_tables = [assignments.get(gid) for gid in constraint.guest_ids if gid in guest_map]
         if len(assigned_tables) < 2 or any(t is None for t in assigned_tables):
@@ -156,7 +238,6 @@ def validate_plan(
                     )
                 )
 
-    # Family cohesion soft score
     family_tables: dict[str, set[str]] = defaultdict(set)
     for guest in event.guests:
         tid = assignments.get(guest.id)
@@ -164,11 +245,10 @@ def validate_plan(
             family_tables[guest.family_id].add(tid)
 
     split_family_penalty = 0.0
-    for fam_id, tids in family_tables.items():
+    for tids in family_tables.values():
         if len(tids) > 1:
             split_family_penalty += (len(tids) - 1) * w.family_cohesion_weight
 
-    # Disruption penalty when re-solving
     disruption_cost = 0.0
     if previous_assignments:
         for gid, old_tid in previous_assignments.items():

@@ -5,8 +5,9 @@ from __future__ import annotations
 import time
 
 from src.config import SolverConfig, Weights
-from src.core.solver import PlacementState, optimize_local_swaps, solve_seating
-from src.core.validator import validate_plan
+from src.core.solver import PlacementState
+from src.core.solver_cpsat import solve_seating_cpsat
+from src.core.validator import check_event_capacity, validate_plan
 from src.models import Constraint, Guest, MovedGuest, PlanDiff, SeatingPlan, WeddingEvent
 
 
@@ -48,7 +49,6 @@ def _try_direct_insertion(
     """Try placing late-RSVP units into existing empty seats without moving anyone."""
     table_ids = [t.id for t in state.event.tables]
 
-    # First try placing the entire late family at one table if it's a single cohesive group
     if len(new_units) > 1:
         combined = [gid for u in new_units for gid in u]
         has_internal_sep = any((state.separate_adj.get(g, set()) & set(combined)) for g in combined)
@@ -59,7 +59,6 @@ def _try_direct_insertion(
                 state.place_unit(combined, best_tid)
                 return True
 
-    # Otherwise try placing each atomic unit directly
     placed_units: list[list[str]] = []
     for unit in new_units:
         candidates = [tid for tid in table_ids if state.can_place_unit(unit, tid)]
@@ -73,78 +72,6 @@ def _try_direct_insertion(
     return True
 
 
-def _try_bounded_eviction_for_unit(
-    state: PlacementState,
-    unit: list[str],
-    weights: Weights,
-) -> bool:
-    """Free space at a suitable warm/accessible table by relocating flexible guests."""
-    table_ids = [t.id for t in state.event.tables]
-    unit_needs_df = any(state.guest_map[g].needs_draught_free for g in unit)
-    unit_wc = sum(1 for g in unit if state.guest_map[g].uses_wheelchair)
-
-    candidate_tables = [
-        t.id
-        for t in sorted(state.event.tables, key=lambda tbl: tbl.warmth_score, reverse=True)
-        if (not unit_needs_df or not t.near_draught) and t.wheelchair_spots >= unit_wc
-    ]
-
-    for tid in candidate_tables:
-        if state.can_place_unit(unit, tid):
-            state.place_unit(unit, tid)
-            return True
-
-        occupants = list(state.table_guests[tid])
-        occ_units = state.build_atomic_units(occupants)
-        flexible = [
-            u
-            for u in occ_units
-            if not any(
-                state.guest_map[g].locked
-                or state.guest_map[g].needs_draught_free
-                or state.guest_map[g].uses_wheelchair
-                or state.guest_map[g].rsvp_wave == "late"
-                for g in u
-            )
-        ]
-        # Prefer moving lowest-priority, smallest flexible units
-        flexible.sort(key=lambda u: (max(state.guest_map[g].priority for g in u), len(u)))
-
-        evicted: list[list[str]] = []
-        relocated: list[tuple[list[str], str]] = []
-        for flex_u in flexible:
-            state.remove_unit(flex_u)
-            evicted.append(flex_u)
-
-            if state.can_place_unit(unit, tid):
-                # Relocate all evicted units to other tables with spare capacity
-                ok = True
-                for eu in evicted:
-                    alts = [alt for alt in table_ids if alt != tid and state.can_place_unit(eu, alt)]
-                    if not alts:
-                        ok = False
-                        break
-                    best_alt = max(alts, key=lambda alt: state.score_unit_at_table(eu, alt, weights))
-                    state.place_unit(eu, best_alt)
-                    relocated.append((eu, best_alt))
-
-                if ok and state.can_place_unit(unit, tid):
-                    state.place_unit(unit, tid)
-                    return True
-
-                # Roll back relocations and continue trying
-                for eu, _ in relocated:
-                    state.remove_unit(eu)
-                relocated.clear()
-
-        # Restore evicted guests to tid if tid didn't succeed
-        for eu in evicted:
-            if eu[0] not in state.assignments:
-                state.place_unit(eu, tid)
-
-    return False
-
-
 def resolve_late_rsvp(
     event: WeddingEvent,
     previous_plan: SeatingPlan,
@@ -153,7 +80,7 @@ def resolve_late_rsvp(
     config: SolverConfig | None = None,
     weights: Weights | None = None,
 ) -> tuple[WeddingEvent, SeatingPlan]:
-    """Insert a last-minute RSVP family with minimal disruption to existing guests."""
+    """Insert a last-minute RSVP family with minimal disruption (capacity-checked + CP-SAT)."""
     cfg = config or SolverConfig()
     w = weights or Weights()
     t0 = time.monotonic()
@@ -164,17 +91,19 @@ def resolve_late_rsvp(
             "constraints": [*event.constraints, *(new_constraints or [])],
         }
     )
+
+    # Pre-check capacity before touching any solver or saving anything
+    check_event_capacity(updated_event)
+
     prev_assignments = dict(previous_plan.assignments)
     added_ids = [g.id for g in new_guests]
 
-    state = PlacementState(updated_event)
-    # Seed state with all previous assignments
+    state = PlacementState(updated_event, previous_assignments=prev_assignments)
     for gid, tid in prev_assignments.items():
         if gid in state.guest_map and tid in state.table_map:
             state.place_unit([gid], tid)
 
     new_units = state.build_atomic_units(added_ids)
-    # Sort hardest new units first
     new_units.sort(
         key=lambda u: (
             int(any(state.guest_map[g].needs_draught_free for g in u)),
@@ -184,58 +113,48 @@ def resolve_late_rsvp(
         reverse=True,
     )
 
-    placed_cleanly = _try_direct_insertion(state, new_units, w)
-    if not placed_cleanly:
-        # Try bounded eviction per unit
-        placed_cleanly = all(_try_bounded_eviction_for_unit(state, u, w) for u in new_units)
-
-    if placed_cleanly:
-        # Gentle optimization only among the newly added guests so existing guests stay put
-        optimize_local_swaps(
-            state=state,
-            units=new_units,
-            weights=w,
-            time_limit_sec=min(0.6, cfg.resolve_time_limit_sec),
-            max_iterations=300,
-            seed=cfg.random_seed,
-            locked_guests=set(prev_assignments.keys()),
-        )
-
-    is_valid, violations, score, _ = validate_plan(
-        updated_event,
-        state.assignments,
-        weights=w,
-        previous_assignments=prev_assignments,
-    )
-
-    if not is_valid:
-        # Fallback: full re-solve with disruption awareness if bounded repair could not satisfy all hard rules
-        fallback = solve_seating(updated_event, config=cfg, weights=w)
-        state.assignments = fallback.assignments
+    direct_ok = _try_direct_insertion(state, new_units, w)
+    if direct_ok:
         is_valid, violations, score, _ = validate_plan(
             updated_event,
             state.assignments,
             weights=w,
             previous_assignments=prev_assignments,
         )
+        if is_valid:
+            diff = _compute_diff(updated_event, prev_assignments, state.assignments, added_ids)
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            return updated_event, SeatingPlan(
+                event_id=updated_event.id,
+                revision=previous_plan.revision + 1,
+                assignments=state.assignments,
+                score=score,
+                valid=True,
+                violations=violations,
+                solve_time_ms=elapsed_ms,
+                notes=[
+                    f"Direct insertion of {len(added_ids)} late-RSVP guest(s) with 0 moves.",
+                ],
+                diff=diff,
+            )
 
-    diff = _compute_diff(updated_event, prev_assignments, state.assignments, added_ids)
+    # Stability-aware CP-SAT fallback: minimizes moved guests while guaranteeing validity
+    cpsat_plan = solve_seating_cpsat(
+        updated_event,
+        config=cfg,
+        weights=w,
+        previous_assignments=prev_assignments,
+        time_limit_sec=cfg.resolve_time_limit_sec,
+    )
+
+    diff = _compute_diff(updated_event, prev_assignments, cpsat_plan.assignments, added_ids)
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-    notes = [
-        f"Added {len(added_ids)} late-RSVP guest(s); displaced {diff.displaced_count} existing guest(s).",
-        f"Re-solved in {elapsed_ms} ms with {sum(1 for v in violations if v.severity == 'hard')} hard violations.",
+    cpsat_plan.revision = previous_plan.revision + 1
+    cpsat_plan.solve_time_ms = elapsed_ms
+    cpsat_plan.diff = diff
+    cpsat_plan.notes = [
+        f"[CP-SAT Rebalance] Added {len(added_ids)} late-RSVP guest(s); displaced {diff.displaced_count} existing guest(s).",
+        f"Re-solved in {elapsed_ms} ms with {sum(1 for v in cpsat_plan.violations if v.severity == 'hard')} hard violations.",
     ]
-
-    new_plan = SeatingPlan(
-        event_id=updated_event.id,
-        revision=previous_plan.revision + 1,
-        assignments=state.assignments,
-        score=score,
-        valid=is_valid,
-        violations=violations,
-        solve_time_ms=elapsed_ms,
-        notes=notes,
-        diff=diff,
-    )
-    return updated_event, new_plan
+    return updated_event, cpsat_plan

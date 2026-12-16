@@ -1,12 +1,10 @@
 const EVENT_ID = "winter-shaadi-2026";
+let authToken = "planner-token";
+let currentUser = null;
 let currentEvent = null;
 let currentPlan = null;
 let currentExplanation = null;
 let selectedTableId = null;
-
-function getRole() {
-  return document.getElementById("roleSelect").value;
-}
 
 function showStatus(msg, isError = false) {
   const el = document.getElementById("statusBanner");
@@ -20,7 +18,7 @@ async function apiFetch(url, options = {}) {
     ...options,
     headers: {
       "Content-Type": "application/json",
-      "X-Role": getRole(),
+      Authorization: `Bearer ${authToken}`,
       ...(options.headers || {}),
     },
   });
@@ -29,6 +27,49 @@ async function apiFetch(url, options = {}) {
     throw new Error(data.detail || `Request failed (${res.status})`);
   }
   return data;
+}
+
+async function loginAs(token) {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "Login failed");
+  authToken = data.token;
+  currentUser = data.user;
+}
+
+function renderFamilyOnlyView(familyData) {
+  document.getElementById("eventBadge").textContent = `${familyData.event_name} • Family View (${familyData.family_id})`;
+  document.getElementById("kpiGuests").textContent = familyData.seats.length;
+  document.getElementById("kpiViolations").textContent = familyData.plan_valid ? "0" : "!";
+  document.getElementById("kpiTime").textContent = "—";
+  document.getElementById("kpiDisplaced").textContent = "—";
+
+  const container = document.getElementById("floorPlan");
+  container.innerHTML = `
+    <div style="padding:1.5rem;">
+      <h3>Your Family Seating (${familyData.family_id})</h3>
+      <p style="color:#94a3b8;font-size:0.85rem;">
+        Cedar policy restricts FamilyHead accounts to their own family's table assignment.
+        Full guest list and feud constraints are hidden.
+      </p>
+      <ul>
+        ${familyData.seats
+          .map(
+            (s) =>
+              `<li style="margin:0.4rem 0;"><strong>${s.name}</strong> → <strong>${s.table_name}</strong> (${s.zone}, warmth ${s.warmth_score}/10, ${s.near_draught ? "near draught" : "draught-free"})</li>`
+          )
+          .join("")}
+      </ul>
+    </div>
+  `;
+  document.getElementById("tableInspector").textContent = "Family view active — full hall inspector hidden by Cedar policy.";
+  document.getElementById("highlightsList").innerHTML = "<li>Scoped via /api/my-family + Cedar FamilyHead policy.</li>";
+  document.getElementById("feudList").innerHTML = "";
+  document.getElementById("diffList").innerHTML = "";
 }
 
 function renderAll(payload) {
@@ -147,6 +188,26 @@ function renderHighlights() {
   }
 }
 
+async function loadActiveView() {
+  if (currentUser && currentUser.role === "FamilyHead") {
+    const fam = await apiFetch(`/api/my-family?event_id=${EVENT_ID}`);
+    renderFamilyOnlyView(fam);
+    showStatus(`Signed in as ${currentUser.label}`);
+  } else {
+    const data = await apiFetch(`/api/events/${EVENT_ID}`);
+    renderAll(data);
+  }
+}
+
+document.getElementById("tokenSelect").addEventListener("change", async (e) => {
+  try {
+    await loginAs(e.target.value);
+    await loadActiveView();
+  } catch (err) {
+    showStatus(err.message, true);
+  }
+});
+
 document.getElementById("btnGenerate").addEventListener("click", async () => {
   try {
     const data = await apiFetch("/api/events/generate", {
@@ -154,7 +215,7 @@ document.getElementById("btnGenerate").addEventListener("click", async () => {
       body: JSON.stringify({ event_id: EVENT_ID, guest_count: 400 }),
     });
     renderAll(data);
-    showStatus("Generated fresh 400-guest winter wedding and solved seating plan.");
+    showStatus("Generated fresh 400-guest winter wedding and solved seating plan (CP-SAT).");
   } catch (err) {
     showStatus(err.message, true);
   }
@@ -162,9 +223,9 @@ document.getElementById("btnGenerate").addEventListener("click", async () => {
 
 document.getElementById("btnSolve").addEventListener("click", async () => {
   try {
-    const data = await apiFetch(`/api/events/${EVENT_ID}/solve`, { method: "POST" });
+    const data = await apiFetch(`/api/events/${EVENT_ID}/solve?solver=cpsat`, { method: "POST" });
     renderAll(data);
-    showStatus("Re-ran full seating optimization.");
+    showStatus("Re-ran CP-SAT optimization.");
   } catch (err) {
     showStatus(err.message, true);
   }
@@ -195,8 +256,8 @@ document.getElementById("rsvpForm").addEventListener("submit", async (e) => {
 
 (async function init() {
   try {
-    const data = await apiFetch(`/api/events/${EVENT_ID}`);
-    renderAll(data);
+    await loginAs(document.getElementById("tokenSelect").value);
+    await loadActiveView();
   } catch (err) {
     showStatus(err.message, true);
   }

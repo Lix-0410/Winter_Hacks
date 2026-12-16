@@ -104,6 +104,14 @@ class SeatingRepository:
             conn.commit()
         (self.json_dir / f"{plan.event_id}.plan.json").write_text(payload, encoding="utf-8")
 
+    def delete_plans(self, event_id: str) -> None:
+        """Delete all stored plan revisions for an event from SQLite and JSON."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM plans WHERE event_id = ?", (event_id,))
+        json_path = self.json_dir / f"{event_id}.plan.json"
+        if json_path.exists():
+            json_path.unlink()
+
     def get_latest_plan(self, event_id: str) -> SeatingPlan | None:
         with self._connect() as conn:
             row = conn.execute(

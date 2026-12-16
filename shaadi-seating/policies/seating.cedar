@@ -34,7 +34,7 @@ permit(
     context.emergency == true
 };
 
-// 4. Explicit safety guardrail: nobody except a WeddingPlanner can delete or regenerate an approved plan.
+// 4. Explicit safety guardrail: nobody except a WeddingPlanner can regenerate a locked plan.
 forbid(
     principal,
     action == Action::"generate",
@@ -43,19 +43,20 @@ forbid(
     resource.locked == true && !(principal in Role::"WeddingPlanner")
 };
 
-// 5. Family heads can view their own seating assignment and submit a late RSVP while RSVPs are open.
+// 5. Family heads can only view their own family's assignment (non-empty family_id required).
 permit(
     principal in Role::"FamilyHead",
     action == Action::"view",
     resource
 ) when {
-    principal.family_id == resource.family_id
+    principal.family_id != "" && principal.family_id == resource.family_id
 };
 
+// 6. Family heads can submit a late RSVP while RSVPs are open.
 permit(
     principal in Role::"FamilyHead",
     action == Action::"submit_rsvp",
     resource
 ) when {
-    resource.rsvp_open == true
+    principal.family_id != "" && resource.rsvp_open == true
 };

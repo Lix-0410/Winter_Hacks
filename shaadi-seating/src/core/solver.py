@@ -1,4 +1,4 @@
-"""Constraint-aware 400-guest seating solver with thermal contention optimization."""
+"""Heuristic seating solver (baseline) with unified scoring and fixed local swap optimization."""
 
 from __future__ import annotations
 
@@ -7,15 +7,20 @@ import time
 from collections import defaultdict
 
 from src.config import SolverConfig, Weights
-from src.core.validator import validate_plan
+from src.core.validator import check_event_capacity, guest_warmth_score, validate_plan
 from src.models import Guest, SeatingPlan, Table, WeddingEvent
 
 
 class PlacementState:
-    """Mutable incremental state for fast O(1) feasibility and score checks."""
+    """Mutable incremental state for fast O(1) feasibility and canonical score checks."""
 
-    def __init__(self, event: WeddingEvent) -> None:
+    def __init__(
+        self,
+        event: WeddingEvent,
+        previous_assignments: dict[str, str] | None = None,
+    ) -> None:
         self.event = event
+        self.previous_assignments = previous_assignments or {}
         self.table_map: dict[str, Table] = {t.id: t for t in event.tables}
         self.guest_map: dict[str, Guest] = {g.id: g for g in event.guests}
         self.assignments: dict[str, str] = {}
@@ -63,7 +68,6 @@ class PlacementState:
         table = self.table_map[table_id]
         occupants = self.table_guests[table_id]
 
-        # Check internal separation or separation against existing table occupants
         unit_set = set(unit)
         for gid in unit:
             guest = self.guest_map[gid]
@@ -98,7 +102,7 @@ class PlacementState:
                 self.table_wc_count[table_id] += 1
 
     def remove_unit(self, unit: list[str]) -> str | None:
-        """Unassign a unit and return its previous table_id (if uniform)."""
+        """Unassign a unit and return its previous table_id."""
         prev_tid = self.assignments.get(unit[0]) if unit else None
         for gid in unit:
             tid = self.assignments.pop(gid, None)
@@ -109,30 +113,22 @@ class PlacementState:
         return prev_tid
 
     def score_unit_at_table(self, unit: list[str], table_id: str, weights: Weights) -> float:
-        """Heuristic placement score balancing warmth contention and family cohesion."""
+        """Score placing an unassigned unit at table_id using the canonical validator weights."""
         table = self.table_map[table_id]
         occupants = self.table_guests[table_id]
         score = 0.0
 
+        # Canonical family cohesion: reward joining existing family members at this table
         unit_families = {self.guest_map[g].family_id for g in unit}
-        same_family_here = sum(1 for occ in occupants if self.guest_map[occ].family_id in unit_families)
-        score += same_family_here * weights.family_cohesion_weight
+        if any(self.guest_map[occ].family_id in unit_families for occ in occupants):
+            score += weights.family_cohesion_weight
 
         for gid in unit:
             guest = self.guest_map[gid]
-            gap = max(0, guest.warmth_preference - table.warmth_score)
-            score -= gap * guest.priority * (weights.warmth_match_weight / 8.0)
-            score += table.warmth_score * guest.priority * 0.25
-
-        # Slight preference for not wasting scarce multi-wheelchair tables on non-wheelchair units
-        unit_has_wc = any(self.guest_map[g].uses_wheelchair for g in unit)
-        if not unit_has_wc and table.wheelchair_spots > 1:
-            score -= 8.0
-
-        # Slight preference for keeping draught-free tables available if unit doesn't need them
-        unit_needs_df = any(self.guest_map[g].needs_draught_free for g in unit)
-        if not unit_needs_df and not table.near_draught and table.warmth_score >= 8:
-            score -= 4.0
+            score += guest_warmth_score(guest, table, weights)
+            if self.previous_assignments and gid in self.previous_assignments:
+                if self.previous_assignments[gid] != table_id:
+                    score -= weights.disruption_penalty
 
         return score
 
@@ -153,7 +149,6 @@ def _place_family_clusters(
     weights: Weights,
 ) -> list[list[str]]:
     """Try placing whole families together first, then fall back to atomic units."""
-    # Group non-conflicting units by family_id so families sit together when possible
     family_groups: dict[str, list[list[str]]] = defaultdict(list)
     for unit in units:
         fam_id = state.guest_map[unit[0]].family_id
@@ -170,7 +165,6 @@ def _place_family_clusters(
 
     for fam_units in ordered_families:
         combined = [gid for u in fam_units for gid in u]
-        # Only attempt combined placement if the whole family has no internal must_separate
         has_internal_sep = any(
             (state.separate_adj.get(g, set()) & set(combined)) for g in combined
         )
@@ -181,7 +175,6 @@ def _place_family_clusters(
                 state.place_unit(combined, best_tid)
                 continue
 
-        # Otherwise place each atomic unit individually (sorted by strictness)
         for unit in sorted(fam_units, key=lambda u: _unit_priority_key(u, state), reverse=True):
             candidates = [tid for tid in table_ids if state.can_place_unit(unit, tid)]
             if candidates:
@@ -198,7 +191,7 @@ def _repair_unplaced_with_eviction(
     unplaced: list[list[str]],
     weights: Weights,
 ) -> None:
-    """Attempt 1-for-1 or 2-for-1 eviction of flexible guests to seat any unplaced constrained units."""
+    """Attempt eviction of flexible guests to seat any unplaced constrained units."""
     table_ids = [t.id for t in state.event.tables]
     for unit in unplaced:
         placed = False
@@ -206,7 +199,6 @@ def _repair_unplaced_with_eviction(
             table = state.table_map[tid]
             if any(state.guest_map[g].needs_draught_free for g in unit) and table.near_draught:
                 continue
-            # Find flexible occupants at this table who are not locked and not part of unit
             occupants = list(state.table_guests[tid])
             occ_units = state.build_atomic_units(occupants)
             flexible = [
@@ -220,7 +212,6 @@ def _repair_unplaced_with_eviction(
                 state.remove_unit(flex_u)
                 evicted.append((flex_u, tid))
                 if state.can_place_unit(unit, tid):
-                    # Try relocating evicted units to other tables
                     relocated_all = True
                     reloc_targets: list[tuple[list[str], str]] = []
                     for eu, _ in evicted:
@@ -236,18 +227,15 @@ def _repair_unplaced_with_eviction(
                         state.place_unit(unit, tid)
                         placed = True
                         break
-                    # Rollback relocations if incomplete
                     for eu, _ in reloc_targets:
                         state.remove_unit(eu)
             if placed:
                 break
-            # Restore evicted units if tid couldn't work
             for eu, orig_tid in evicted:
                 if eu[0] not in state.assignments:
                     state.place_unit(eu, orig_tid)
 
         if not placed:
-            # Last resort: assign to least-bad table so validator reports exact issue
             fallback_tid = max(
                 table_ids,
                 key=lambda t: state.table_map[t].capacity - len(state.table_guests[t]),
@@ -279,7 +267,6 @@ def optimize_local_swaps(
             break
 
         if rng.random() < 0.45:
-            # Try moving one unit to a better table
             u = rng.choice(movable_units)
             old_tid = state.assignments.get(u[0])
             if not old_tid:
@@ -288,16 +275,16 @@ def optimize_local_swaps(
             if new_tid == old_tid:
                 continue
 
-            old_score = state.score_unit_at_table(u, old_tid, weights)
+            # Remove u first so both old_tid and new_tid are scored consistently
             state.remove_unit(u)
+            old_score = state.score_unit_at_table(u, old_tid, weights)
             if state.can_place_unit(u, new_tid):
                 new_score = state.score_unit_at_table(u, new_tid, weights)
-                if new_score > old_score + 0.5:
+                if new_score > old_score + 0.01:
                     state.place_unit(u, new_tid)
                     continue
             state.place_unit(u, old_tid)
         else:
-            # Try swapping two units between different tables
             u1 = rng.choice(movable_units)
             u2 = rng.choice(movable_units)
             t1 = state.assignments.get(u1[0])
@@ -305,33 +292,42 @@ def optimize_local_swaps(
             if not t1 or not t2 or t1 == t2:
                 continue
 
-            before = state.score_unit_at_table(u1, t1, weights) + state.score_unit_at_table(u2, t2, weights)
             state.remove_unit(u1)
             state.remove_unit(u2)
+            before = state.score_unit_at_table(u1, t1, weights) + state.score_unit_at_table(u2, t2, weights)
             if state.can_place_unit(u1, t2) and state.can_place_unit(u2, t1):
                 state.place_unit(u1, t2)
                 state.place_unit(u2, t1)
-                after = state.score_unit_at_table(u1, t2, weights) + state.score_unit_at_table(u2, t1, weights)
-                if after > before + 0.5:
-                    continue
                 state.remove_unit(u1)
+                state.remove_unit(u2)
+                # Score in swapped positions cleanly without self-counting
+                state.place_unit(u1, t2)
+                s2 = state.score_unit_at_table(u2, t1, weights)
+                state.remove_unit(u1)
+                state.place_unit(u2, t1)
+                s1 = state.score_unit_at_table(u1, t2, weights)
+                if s1 + s2 > before + 0.01:
+                    state.place_unit(u1, t2)
+                    continue
                 state.remove_unit(u2)
 
             state.place_unit(u1, t1)
             state.place_unit(u2, t2)
 
 
-def solve_seating(
+def solve_seating_heuristic(
     event: WeddingEvent,
     config: SolverConfig | None = None,
     weights: Weights | None = None,
+    previous_assignments: dict[str, str] | None = None,
 ) -> SeatingPlan:
-    """Compute a complete, constraint-compliant seating plan for the event."""
+    """Heuristic baseline solver for comparing against OR-Tools CP-SAT."""
+    check_event_capacity(event)
     cfg = config or SolverConfig()
     w = weights or Weights()
     t0 = time.monotonic()
 
-    state = PlacementState(event)
+    state = PlacementState(event, previous_assignments=previous_assignments)
     units = state.build_atomic_units()
     unplaced = _place_family_clusters(state, units, w)
     if unplaced:
@@ -346,11 +342,16 @@ def solve_seating(
         seed=cfg.random_seed,
     )
 
-    is_valid, violations, score, _ = validate_plan(event, state.assignments, weights=w)
+    is_valid, violations, score, _ = validate_plan(
+        event,
+        state.assignments,
+        weights=w,
+        previous_assignments=previous_assignments,
+    )
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
     notes = [
-        f"Seated {len(state.assignments)}/{len(event.guests)} guests across {len(event.tables)} tables.",
+        f"[Heuristic] Seated {len(state.assignments)}/{len(event.guests)} guests across {len(event.tables)} tables.",
         f"Hard violations: {sum(1 for v in violations if v.severity == 'hard')}.",
     ]
 
@@ -363,4 +364,43 @@ def solve_seating(
         violations=violations,
         solve_time_ms=elapsed_ms,
         notes=notes,
+    )
+
+
+def build_incremental_hint(
+    event: WeddingEvent,
+    previous_assignments: dict[str, str],
+    weights: Weights | None = None,
+) -> SeatingPlan:
+    """Create a fast low-disruption warm-start plan by keeping previous_assignments intact."""
+    w = weights or Weights()
+    t0 = time.monotonic()
+    state = PlacementState(event, previous_assignments=previous_assignments)
+
+    for gid, tid in previous_assignments.items():
+        if gid in state.guest_map and tid in state.table_map:
+            state.place_unit([gid], tid)
+
+    unseated_ids = [g.id for g in event.guests if g.id not in state.assignments]
+    if unseated_ids:
+        new_units = state.build_atomic_units(unseated_ids)
+        still_unplaced = _place_family_clusters(state, new_units, w)
+        if still_unplaced:
+            _repair_unplaced_with_eviction(state, still_unplaced, w)
+
+    is_valid, violations, score, _ = validate_plan(
+        event,
+        state.assignments,
+        weights=w,
+        previous_assignments=previous_assignments,
+    )
+    return SeatingPlan(
+        event_id=event.id,
+        revision=1,
+        assignments=state.assignments,
+        score=score,
+        valid=is_valid,
+        violations=violations,
+        solve_time_ms=round((time.monotonic() - t0) * 1000.0, 2),
+        notes=["Incremental warm-start hint."],
     )
