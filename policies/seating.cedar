@@ -9,7 +9,8 @@ permit(
         Action::"solve",
         Action::"resolve",
         Action::"explain",
-        Action::"override_lock"
+        Action::"override_lock",
+        Action::"report_incident"
     ],
     resource
 );
@@ -20,7 +21,8 @@ permit(
     action in [
         Action::"view",
         Action::"resolve",
-        Action::"explain"
+        Action::"explain",
+        Action::"report_incident"
     ],
     resource
 );
