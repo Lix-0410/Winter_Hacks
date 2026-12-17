@@ -237,7 +237,7 @@ def _repair_unplaced_with_eviction(
 
         if not placed:
             fallback_tid = max(
-                table_ids,
+                [t for t in table_ids if state.table_map[t].available] or table_ids,
                 key=lambda t: state.table_map[t].capacity - len(state.table_guests[t]),
             )
             state.place_unit(unit, fallback_tid)

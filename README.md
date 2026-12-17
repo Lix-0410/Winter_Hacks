@@ -30,6 +30,7 @@ Seating a big Indian wedding in winter is a constraint puzzle:
 | Soft preferences are balanced | Warmth preference × guest priority, family cohesion, prefer-together groups |
 | **Late RSVPs with minimal disruption** | Re-solve starts from the previous plan and penalises every moved guest; the UI highlights only changed tables |
 | Clear errors when a plan is impossible | Capacity is checked up front ("426 guests with 15 wheelchair clearances exceed 425 effective seats — you need at least 1 more table") |
+| **Day-of venue incidents** | Planner/Coordinator marks a table *heater failed*, *draught* or *out of use* (with an optional note and a **preview-only** what-if). Only guests who have to move are re-seated; a harmless incident moves nobody |
 | **Role-based access with Cedar** | Planner, Coordinator and FamilyHead roles enforced by AWS's open-source **Cedar** policy language |
 | Explainable plans | Per-table summaries, feud checks, grandparent placement, warm-table contention stats |
 
@@ -81,8 +82,8 @@ flowchart LR
 
 | Demo token | User | Role | Can do |
 |---|---|---|---|
-| `planner-token` | Priya | WeddingPlanner | Everything: generate, solve, resolve, explain, override locks |
-| `coord-token` | Rohan | Coordinator | View, explain, add late RSVPs; override locks only in an emergency |
+| `planner-token` | Priya | WeddingPlanner | Everything: generate, solve, resolve, explain, report incidents, override locks |
+| `coord-token` | Rohan | Coordinator | View, explain, add late RSVPs, report venue incidents; override locks only in an emergency |
 | `family-001-token` | Dada Mohan | FamilyHead (FAM-001) | View **own family's** seating, submit an RSVP while RSVPs are open |
 | `family-007-token` | Uncle Harish | FamilyHead (FAM-007) | Same, for FAM-007 |
 
@@ -120,6 +121,7 @@ pytest -v
 | GET | `/api/events/{id}` | Event + latest plan + explanation |
 | POST | `/api/events/{id}/solve?solver=cpsat\|heuristic` | Re-solve from scratch |
 | POST | `/api/events/{id}/rsvp` | Add a late family with a minimal-disruption re-solve |
+| POST | `/api/events/{id}/tables/{table_id}/incident` | Report `heater_failed` / `draught` / `out_of_use` / `none` (restore); `preview: true` previews without saving |
 | GET | `/api/events/{id}/explain` | Plan explanation |
 | POST | `/api/auth/check` | Try a Cedar decision (for the demo) |
 
@@ -132,10 +134,13 @@ Measured on the default generated wedding (400 guests, 44 tables, seed 42). Rege
 | Scenario | Result |
 |---|---|
 | Initial solve, 400 guests | 0 hard violations, 93/93 families intact |
-| CP-SAT vs greedy heuristic | **CP-SAT: 149/318** warmth-seekers at warm tables, score 7990.4, **gap 1.71%** (15.1 s) · Heuristic: 130/318, score 7346.1, no optimality proof (171 ms) |
-| Late RSVP #1 (406 guests, +6, 2 wheelchair) | 10 existing guests moved (1.4 s) |
-| Late RSVP #2 (412 guests, +6) | 0 existing guests moved (0 ms) |
-| Late RSVP #3 (418 guests, +6) | 19 existing guests moved (1.7 s) |
+| CP-SAT vs greedy heuristic | **CP-SAT: 150/318** warmth-seekers at warm tables, score 8004.6, **gap 0.96%** (7.9 s) · Heuristic: 130/318, score 7346.1, no optimality proof (39 ms) |
+| Late RSVP #1 (406 guests, +6, 2 wheelchair) | 10 existing guests moved (0.6 s) |
+| Late RSVP #2 (412 guests, +6) | 0 moved: fitted into free seats without re-solving (<1 ms) |
+| Late RSVP #3 (418 guests, +6) | 19 existing guests moved (0.7 s) |
+| Venue incident: heater fails at the table with most draught-sensitive guests | 17 guests moved (0.6 s), plan valid |
+| Venue incident: same table out of use | 18 guests moved (0.9 s), plan valid |
+| Venue incident: heater fails at a table with no sensitive guests | 0 guests moved (1 ms) |
 | Late RSVP #4 (426 guests > 425 effective seats) | Rejected: "Shortfall: 1 seat(s) — you need at least 1 more table(s)" |
 
 ## Project structure
@@ -160,6 +165,7 @@ Measured on the default generated wedding (400 guests, 44 tables, seed 42). Rege
 
 - [ ] CSV import for real guest lists
 - [ ] Constraint editor in the UI
+- [x] Day-of venue incidents (heater failed / draught / out of use) with minimal-move re-solve and preview
 - [ ] Explanation of which constraints conflict when a plan is infeasible
 - [ ] Export place cards / seating chart (CSV, PDF)
 - [ ] Deploy on AWS (Lambda + Step Functions + DynamoDB + Amplify)

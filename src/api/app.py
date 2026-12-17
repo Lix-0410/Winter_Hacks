@@ -14,6 +14,7 @@ from src.solver import (
     CapacityError,
     explain_plan,
     resolve_late_rsvp,
+    resolve_venue_incident,
     solve_seating_cpsat,
     solve_seating_heuristic,
     validate_plan,
@@ -36,6 +37,12 @@ class LateRsvpRequest(BaseModel):
     include_draught_free_elder: bool = True
     wheelchair_count: int = Field(default=1, ge=0, le=3)
     separate_from_uncle: bool = True
+
+
+class IncidentRequest(BaseModel):
+    incident: str = Field(pattern="^(heater_failed|draught|out_of_use|none)$")
+    note: str = Field(default="", max_length=200)
+    preview: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -350,6 +357,51 @@ def create_app(
         store.save_event(updated_event)
         store.save_plan(new_plan)
         return {
+            "event": updated_event.model_dump(),
+            "plan": new_plan.model_dump(),
+            "explanation": explain_plan(updated_event, new_plan),
+        }
+
+    @app.post("/api/events/{event_id}/tables/{table_id}/incident")
+    def report_table_incident(
+        event_id: str,
+        table_id: str,
+        req: IncidentRequest,
+        user: DemoUser = Depends(_current_user),
+    ) -> dict:
+        """Heater failed / draught / table out of use: re-seat with minimal moves."""
+        event = store.get_event(event_id)
+        if event is None:
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found.")
+        _require_auth(user, "report_incident", event)
+        if all(t.id != table_id for t in event.tables):
+            raise HTTPException(status_code=404, detail=f"Table '{table_id}' not found.")
+
+        raw_prev = store.get_latest_plan(event_id)
+        prev_plan = _verify_plan_on_read(event, raw_prev) if raw_prev else solve_seating_cpsat(event)
+        try:
+            updated_event, new_plan = resolve_venue_incident(
+                event=event,
+                previous_plan=prev_plan,
+                table_id=table_id,
+                incident=req.incident,
+                note=req.note,
+            )
+        except CapacityError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": str(exc),
+                    "shortfall": exc.shortfall,
+                    "tables_needed": exc.tables_needed,
+                },
+            )
+
+        if not req.preview:
+            store.save_event(updated_event)
+            store.save_plan(new_plan)
+        return {
+            "preview": req.preview,
             "event": updated_event.model_dump(),
             "plan": new_plan.model_dump(),
             "explanation": explain_plan(updated_event, new_plan),

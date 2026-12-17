@@ -44,6 +44,8 @@ class TableSummary(BaseModel):
     wheelchair_used: int
     guest_ids: list[str] = Field(default_factory=list)
     guest_count: int = 0
+    available: bool = True
+    incident: str = "none"
 
 
 class MovedGuest(BaseModel):
@@ -61,6 +63,7 @@ class PlanDiff(BaseModel):
     added_guests: list[str] = Field(default_factory=list)
     moved_guests: list[MovedGuest] = Field(default_factory=list)
     displaced_count: int = 0
+    reason: str = ""
 
 
 class SeatingPlan(BaseModel):

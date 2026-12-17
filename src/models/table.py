@@ -18,6 +18,16 @@ class Table(BaseModel):
     x: float = Field(default=50.0, ge=0.0, le=100.0)
     y: float = Field(default=50.0, ge=0.0, le=100.0)
 
+    # Day-of venue incident state. Original values are remembered so incidents never stack
+    # and "restore" always returns the table to how it started.
+    available: bool = True
+    incident: Literal["none", "heater_failed", "draught", "out_of_use"] = "none"
+    incident_note: str = ""
+    base_warmth_score: int | None = None
+    base_near_draught: bool | None = None
+
     def effective_capacity(self, wheelchair_guests_count: int) -> int:
-        """Compute available seats after reserving wheelchair clearance."""
+        """Compute available seats after reserving wheelchair clearance (0 if out of use)."""
+        if not self.available:
+            return 0
         return max(0, self.capacity - wheelchair_guests_count * self.wheelchair_seat_penalty)

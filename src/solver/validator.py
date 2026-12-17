@@ -28,20 +28,21 @@ def guest_warmth_score(guest: Guest, table: Table, weights: Weights) -> float:
 
 def check_event_capacity(event: WeddingEvent) -> None:
     """Verify physical seat, wheelchair, and draught-free capacity before solving."""
+    usable_tables = [t for t in event.tables if t.available]
     total_guests = len(event.guests)
     total_wc = sum(1 for g in event.guests if g.uses_wheelchair)
-    total_base_cap = sum(t.capacity for t in event.tables)
+    total_base_cap = sum(t.capacity for t in usable_tables)
 
     slot_penalties = sorted(
         t.wheelchair_seat_penalty
-        for t in event.tables
+        for t in usable_tables
         for _ in range(t.wheelchair_spots)
     )
     if total_wc > len(slot_penalties):
         shortfall_wc = total_wc - len(slot_penalties)
         raise CapacityError(
             f"Insufficient wheelchair capacity: {total_wc} wheelchair guests exceed "
-            f"{len(slot_penalties)} accessible spots across {len(event.tables)} tables. "
+            f"{len(slot_penalties)} accessible spots across {len(usable_tables)} usable tables. "
             f"You need at least {shortfall_wc} more wheelchair spot(s).",
             shortfall=shortfall_wc,
             tables_needed=shortfall_wc,
@@ -51,7 +52,7 @@ def check_event_capacity(event: WeddingEvent) -> None:
     max_seatable = total_base_cap - min_clearance_loss
     if total_guests > max_seatable:
         shortfall = total_guests - max_seatable
-        avg_cap = max(1, round(total_base_cap / max(1, len(event.tables))))
+        avg_cap = max(1, round(total_base_cap / max(1, len(usable_tables))))
         tables_needed = (shortfall + avg_cap - 1) // avg_cap
         raise CapacityError(
             f"Insufficient seating capacity: {total_guests} guests with {total_wc} wheelchair "
@@ -64,7 +65,7 @@ def check_event_capacity(event: WeddingEvent) -> None:
 
     # Check draught-free zone capacity specifically
     df_guests = [g for g in event.guests if g.needs_draught_free]
-    df_tables = [t for t in event.tables if not t.near_draught]
+    df_tables = [t for t in usable_tables if not t.near_draught]
     df_wc = sum(1 for g in df_guests if g.uses_wheelchair)
     df_slot_penalties = sorted(
         t.wheelchair_seat_penalty
@@ -148,7 +149,17 @@ def validate_plan(
                 )
             )
 
-        if len(gids) > eff_cap:
+        if not table.available and gids:
+            violations.append(
+                Violation(
+                    severity="hard",
+                    code="TABLE_UNAVAILABLE",
+                    message=f"{table.name} is out of use but still has {len(gids)} guest(s) assigned.",
+                    table_id=table.id,
+                    guest_ids=gids,
+                )
+            )
+        elif len(gids) > eff_cap:
             violations.append(
                 Violation(
                     severity="hard",
@@ -189,6 +200,8 @@ def validate_plan(
                 wheelchair_used=wc_used,
                 guest_ids=gids,
                 guest_count=len(gids),
+                available=table.available,
+                incident=table.incident,
             )
         )
 

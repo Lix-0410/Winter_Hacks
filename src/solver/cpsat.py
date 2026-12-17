@@ -65,7 +65,8 @@ def build_family_units(state: PlacementState, event: WeddingEvent) -> tuple[list
         wc = sum(1 for g in unit if guest_map[g].uses_wheelchair)
         needs_df = any(guest_map[g].needs_draught_free for g in unit)
         return any(
-            not (needs_df and t.near_draught)
+            t.available
+            and not (needs_df and t.near_draught)
             and wc <= t.wheelchair_spots
             and len(unit) + wc * t.wheelchair_seat_penalty <= t.capacity
             for t in event.tables
@@ -150,6 +151,8 @@ def solve_seating_cpsat(
         needs_df = unit_needs_df[u_idx]
         hint_tid = hint_assignments.get(unit[0])
         for t_idx, tbl in enumerate(tables):
+            if not tbl.available:
+                continue
             if needs_df and tbl.near_draught:
                 continue
             if wc > tbl.wheelchair_spots:

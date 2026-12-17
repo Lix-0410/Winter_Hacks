@@ -3,100 +3,138 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shaadi Seating — Winter Wedding Floor Plan</title>
+  <title>Shaadi Seating - Winter Wedding Seat Map</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>Shaadi Seating</h1>
-      <span id="eventBadge" class="badge">Loading 400-guest plan...</span>
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4" />
+        <rect x="13" y="2.5" width="6" height="5" rx="2" fill="currentColor" />
+        <rect x="13" y="24.5" width="6" height="5" rx="2" fill="currentColor" />
+        <rect x="2.5" y="13" width="5" height="6" rx="2" fill="currentColor" />
+        <rect x="24.5" y="13" width="5" height="6" rx="2" fill="currentColor" />
+      </svg>
+      <h1>shaadi<span>seating</span></h1>
     </div>
     <div class="controls">
       <label class="role-select">
-        Demo Login
+        <span>Signed in as</span>
         <select id="tokenSelect">
           <option value="planner-token">Priya (WeddingPlanner)</option>
           <option value="coord-token">Rohan (Coordinator)</option>
-          <option value="family-001-token">Dada Mohan (FamilyHead • FAM-001)</option>
-          <option value="family-007-token">Uncle Harish (FamilyHead • FAM-007)</option>
+          <option value="family-001-token">Dada Mohan (FamilyHead - FAM-001)</option>
+          <option value="family-007-token">Uncle Harish (FamilyHead - FAM-007)</option>
         </select>
       </label>
-      <button id="btnGenerate" class="btn btn-secondary">Reset 400 Guests</button>
+      <button id="btnGenerate" class="btn btn-ghost">Reset 400 Guests</button>
       <button id="btnSolve" class="btn btn-primary">Re-solve (CP-SAT)</button>
     </div>
   </header>
 
+  <section class="subbar">
+    <div class="event-title">
+      <h2 id="eventName">Loading seating plan...</h2>
+      <span id="eventBadge" class="badge">Preparing</span>
+    </div>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="kpi-label">Guests seated</div><div id="kpiGuests" class="kpi-val">-</div></div>
+      <div class="kpi"><div class="kpi-label">Hard violations</div><div id="kpiViolations" class="kpi-val">-</div></div>
+      <div class="kpi"><div class="kpi-label">Solve time</div><div id="kpiTime" class="kpi-val">-</div></div>
+      <div class="kpi"><div class="kpi-label">Optimality gap</div><div id="kpiGap" class="kpi-val">-</div></div>
+      <div class="kpi"><div class="kpi-label">Guests moved</div><div id="kpiDisplaced" class="kpi-val">0</div></div>
+    </div>
+  </section>
+
   <main class="layout">
-    <section class="floorplan-panel">
-      <div class="hall-header">
-        <span>🔥 Mandap &amp; Hearth Heaters (Warmest / Draught-Free)</span>
-        <div class="legend">
-          <span class="leg"><i class="dot hearth"></i>Hearth (9-10)</span>
-          <span class="leg"><i class="dot warm"></i>Warm Interior (7-8)</span>
-          <span class="leg"><i class="dot center"></i>Center Hall (5-6)</span>
-          <span class="leg"><i class="dot draught"></i>Draught Edge (2-4)</span>
-          <span class="leg"><i class="dot changed"></i>RSVP Changed</span>
+    <section class="hall-panel" id="hallPanel">
+      <div class="hall-toolbar">
+        <div class="legend" aria-label="Seat legend">
+          <span class="leg"><i class="key seat-key empty"></i>Empty seat</span>
+          <span class="leg"><i class="key seat-key reg"></i>Guest</span>
+          <span class="leg"><i class="key seat-key elder"></i>Draught-sensitive</span>
+          <span class="leg"><i class="key seat-key late"></i>Late RSVP</span>
+          <span class="leg">
+            <i class="key seat-key wc">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-wheelchair" /></svg>
+            </i>Wheelchair
+          </span>
+          <span class="leg"><i class="key seat-key blocked"></i>Out of use</span>
+        </div>
+        <div class="zoom">
+          <button id="zoomOut" class="icon-btn" aria-label="Zoom out">-</button>
+          <span id="zoomLabel" class="zoom-label">100%</span>
+          <button id="zoomIn" class="icon-btn" aria-label="Zoom in">+</button>
+          <button id="zoomFit" class="icon-btn wide">Fit</button>
         </div>
       </div>
 
-      <div id="floorPlan" class="floor-plan" aria-label="Banquet Hall Floor Plan"></div>
-
-      <div class="hall-footer">
-        <span>❄️ Winter Windows &amp; Main Entrance Doors (Draught Zone — Avoid for Grandparents)</span>
+      <div class="zone-legend">
+        <span class="leg"><i class="key zone-key hearth"></i>Hearth (9-10)</span>
+        <span class="leg"><i class="key zone-key warm"></i>Warm interior (7-8)</span>
+        <span class="leg"><i class="key zone-key center"></i>Center hall (5-6)</span>
+        <span class="leg"><i class="key zone-key draught"></i>Window / door side (2-4)</span>
+        <span class="leg"><i class="key zone-key changed"></i>Changed by last re-solve</span>
+        <span class="leg"><i class="key zone-key incident"></i>Incident</span>
       </div>
+
+      <div id="hallViewport" class="hall-viewport">
+        <div id="hallSizer" class="hall-sizer">
+          <div id="floorPlan" class="hall" aria-label="Banquet hall seat map"></div>
+        </div>
+      </div>
+
+      <div id="familyView" class="family-view hidden"></div>
     </section>
 
     <aside class="sidebar">
-      <div class="kpi-grid">
-        <div class="kpi">
-          <div class="kpi-label">Guests Seated</div>
-          <div id="kpiGuests" class="kpi-val">—</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Hard Violations</div>
-          <div id="kpiViolations" class="kpi-val">—</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Solve Time</div>
-          <div id="kpiTime" class="kpi-val">—</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Displaced (RSVP)</div>
-          <div id="kpiDisplaced" class="kpi-val">0</div>
+      <div class="card" id="inspectorCard">
+        <h2>Selected table</h2>
+        <div id="tableInspector" class="inspector">
+          Select any table on the seat map to see who is sitting where, its wheelchair spots and its warmth.
         </div>
       </div>
 
       <div class="card">
-        <h2>Last-Minute Family RSVP</h2>
+        <h2>Last-minute family RSVP</h2>
         <form id="rsvpForm" class="rsvp-form">
           <div class="row">
-            <label>Family Name <input type="text" id="rsvpFamily" value="Chopra" required /></label>
-            <label>Party Size <input type="number" id="rsvpSize" value="5" min="1" max="10" required /></label>
+            <label>Family name <input type="text" id="rsvpFamily" value="Chopra" required /></label>
+            <label>Party size <input type="number" id="rsvpSize" value="5" min="1" max="10" required /></label>
           </div>
           <div class="row">
             <label>Wheelchairs <input type="number" id="rsvpWc" value="1" min="0" max="3" required /></label>
-            <label class="chk"><input type="checkbox" id="rsvpElder" checked /> Draught-Free Elder</label>
+            <label class="chk"><input type="checkbox" id="rsvpElder" checked /> Draught-free elder</label>
           </div>
-          <label class="chk"><input type="checkbox" id="rsvpUncle" checked /> Keep Separate from Uncle Harish</label>
-          <button type="submit" class="btn btn-accent">Add Late RSVP &amp; Rebalance</button>
+          <label class="chk"><input type="checkbox" id="rsvpUncle" checked /> Keep separate from Uncle Harish</label>
+          <button type="submit" class="btn btn-primary btn-block">Add late RSVP and rebalance</button>
         </form>
-        <div id="statusBanner" class="status-banner hidden"></div>
+        <div id="statusBanner" class="status-banner hidden" role="status"></div>
       </div>
 
       <div class="card">
-        <h2>Selected Table</h2>
-        <div id="tableInspector" class="inspector">Click any table on the floor plan to inspect guests, wheelchair clearance, and warmth.</div>
-      </div>
-
-      <div class="card">
-        <h2>Plan Highlights &amp; Diff</h2>
+        <h2>Plan highlights and changes</h2>
         <ul id="highlightsList" class="highlights"></ul>
         <div id="feudList" class="feuds"></div>
         <div id="diffList" class="diff-list"></div>
       </div>
     </aside>
   </main>
+
+  <div id="seatTip" class="seat-tip" role="tooltip"></div>
+
+  <!-- Wheelchair pictogram (no emoji), reused by the seats and the legend -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="icon-wheelchair" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="4" r="2" fill="currentColor" />
+        <path d="M10 7.5v6.2h5.3l2.6 5.3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M10 10.4h4.4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+        <path d="M7.2 11.2a5.4 5.4 0 1 0 7.4 7.1" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+      </symbol>
+    </defs>
+  </svg>
 
   <script src="/static/app.js"></script>
 </body>

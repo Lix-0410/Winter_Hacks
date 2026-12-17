@@ -14,6 +14,7 @@ from src.solver import (
     CapacityError,
     explain_plan,
     resolve_late_rsvp,
+    resolve_venue_incident,
     solve_seating_cpsat,
     solve_seating_heuristic,
 )
@@ -25,6 +26,35 @@ def _warm_stats(event, plan) -> tuple[int, int]:
     seekers = [g for g in event.guests if g.warmth_preference >= 8]
     satisfied = sum(1 for g in seekers if plan.assignments.get(g.id) in warm_tables)
     return satisfied, len(seekers)
+
+
+def _incident_rows(event, plan, cfg) -> None:
+    """Day-of venue incidents against the seated plan, each from the same starting plan."""
+    guest_map = {g.id: g for g in event.guests}
+    by_table: dict[str, list] = {}
+    for gid, tid in plan.assignments.items():
+        by_table.setdefault(tid, []).append(guest_map[gid])
+    grandparent_table = max(
+        by_table, key=lambda t: sum(1 for g in by_table[t] if g.needs_draught_free)
+    )
+    insensitive = next(
+        (t.id for t in event.tables
+         if not any(g.needs_draught_free for g in by_table.get(t.id, []))),
+        None,
+    )
+    name = {t.id: t.name for t in event.tables}
+    scenarios = [
+        (grandparent_table, "heater_failed", "heater fails at the table with most draught-sensitive guests"),
+        (grandparent_table, "out_of_use", "same table goes out of use"),
+    ]
+    if insensitive:
+        scenarios.append((insensitive, "heater_failed", "heater fails at a table with no sensitive guests"))
+    for tid, incident, label in scenarios:
+        _, new_plan = resolve_venue_incident(event, plan, tid, incident, config=cfg)
+        print(
+            f"| Venue incident: {label} ({name[tid]}) "
+            f"| {new_plan.diff.displaced_count} guests moved ({new_plan.solve_time_ms:.0f} ms, valid={new_plan.valid}) |"
+        )
 
 
 def main() -> None:
@@ -78,6 +108,8 @@ def main() -> None:
             )
         except CapacityError as exc:
             print(f"| Late RSVP #{wave_num} ({len(curr_event.guests) + size} guests) | Rejected: {exc} |")
+
+    _incident_rows(event, cpsat_plan, cfg)
 
     print(
         f"| CP-SAT vs heuristic (warm-seat satisfaction, solve time) | "

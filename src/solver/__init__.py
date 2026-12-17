@@ -3,10 +3,13 @@
 from .cpsat import build_family_units, solve_seating, solve_seating_cpsat
 from .explain import explain_plan
 from .heuristic import PlacementState, build_incremental_hint, solve_seating_heuristic
-from .resolve import resolve_late_rsvp
+from .resolve import INCIDENT_TYPES, apply_venue_incident, resolve_late_rsvp, resolve_venue_incident
 from .validator import CapacityError, check_event_capacity, guest_warmth_score, validate_plan
 
 __all__ = [
+    "INCIDENT_TYPES",
+    "apply_venue_incident",
+    "resolve_venue_incident",
     "CapacityError",
     "PlacementState",
     "build_family_units",

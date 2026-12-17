@@ -158,3 +158,117 @@ def resolve_late_rsvp(
         f"Re-solved in {elapsed_ms} ms with {sum(1 for v in cpsat_plan.violations if v.severity == 'hard')} hard violations.",
     ]
     return updated_event, cpsat_plan
+
+
+INCIDENT_TYPES = ("heater_failed", "draught", "out_of_use", "none")
+_WARMTH_DROP = {"heater_failed": 5, "draught": 2}
+_INCIDENT_LABEL = {
+    "heater_failed": "heater failed",
+    "draught": "draught reported",
+    "out_of_use": "table out of use",
+    "none": "incident cleared",
+}
+
+
+def apply_venue_incident(
+    event: WeddingEvent,
+    table_id: str,
+    incident: str,
+    note: str = "",
+) -> WeddingEvent:
+    """Return a copy of event with the incident applied to one table.
+
+    Every incident starts from the table's remembered original values, so incidents never
+    stack and ``none`` (restore) always returns the table to how it started.
+    """
+    if incident not in INCIDENT_TYPES:
+        raise ValueError(f"Unknown incident '{incident}'. Use one of: {', '.join(INCIDENT_TYPES)}.")
+
+    new_tables = []
+    found = False
+    for t in event.tables:
+        if t.id != table_id:
+            new_tables.append(t)
+            continue
+        found = True
+        base_warmth = t.base_warmth_score if t.base_warmth_score is not None else t.warmth_score
+        base_draught = t.base_near_draught if t.base_near_draught is not None else t.near_draught
+        update: dict = {
+            "base_warmth_score": base_warmth,
+            "base_near_draught": base_draught,
+            "warmth_score": base_warmth,
+            "near_draught": base_draught,
+            "available": True,
+            "incident": incident,
+            "incident_note": note.strip() if incident != "none" else "",
+        }
+        if incident in _WARMTH_DROP:
+            update["warmth_score"] = max(1, base_warmth - _WARMTH_DROP[incident])
+            update["near_draught"] = True  # draught-sensitive guests must leave
+        elif incident == "out_of_use":
+            update["available"] = False
+        new_tables.append(t.model_copy(update=update))
+
+    if not found:
+        raise KeyError(table_id)
+    return event.model_copy(update={"tables": new_tables})
+
+
+def resolve_venue_incident(
+    event: WeddingEvent,
+    previous_plan: SeatingPlan,
+    table_id: str,
+    incident: str,
+    note: str = "",
+    config: SolverConfig | None = None,
+    weights: Weights | None = None,
+) -> tuple[WeddingEvent, SeatingPlan]:
+    """Apply a day-of venue incident and re-seat with as few moves as possible."""
+    cfg = config or SolverConfig()
+    w = weights or Weights()
+    t0 = time.monotonic()
+
+    updated_event = apply_venue_incident(event, table_id, incident, note)
+    table_name = next(t.name for t in updated_event.tables if t.id == table_id)
+    reason = f"{table_name}: {_INCIDENT_LABEL[incident]}" + (f" ({note.strip()})" if note.strip() and incident != "none" else "")
+
+    # Clear error (with shortfall) if the venue can no longer seat everyone
+    check_event_capacity(updated_event)
+
+    prev_assignments = dict(previous_plan.assignments)
+    is_valid, violations, score, _ = validate_plan(
+        updated_event, prev_assignments, weights=w, previous_assignments=prev_assignments
+    )
+
+    if is_valid:
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        return updated_event, SeatingPlan(
+            event_id=updated_event.id,
+            revision=previous_plan.revision + 1,
+            assignments=prev_assignments,
+            score=score,
+            valid=True,
+            violations=violations,
+            solve_time_ms=elapsed_ms,
+            notes=[f"{reason}: current plan still satisfies every hard rule, so 0 guests moved."],
+            diff=PlanDiff(displaced_count=0, reason=reason),
+        )
+
+    plan = solve_seating_cpsat(
+        updated_event,
+        config=cfg,
+        weights=w,
+        previous_assignments=prev_assignments,
+        time_limit_sec=cfg.resolve_time_limit_sec,
+    )
+    diff = _compute_diff(updated_event, prev_assignments, plan.assignments, [])
+    diff.reason = reason
+    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    plan.revision = previous_plan.revision + 1
+    plan.solve_time_ms = elapsed_ms
+    plan.diff = diff
+    plan.notes = [
+        f"[Venue incident] {reason}: moved {diff.displaced_count} guest(s) to restore a valid plan.",
+        f"Re-solved in {elapsed_ms} ms with {sum(1 for v in plan.violations if v.severity == 'hard')} hard violations.",
+    ]
+    return updated_event, plan
